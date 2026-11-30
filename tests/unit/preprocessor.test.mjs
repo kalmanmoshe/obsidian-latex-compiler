@@ -21,20 +21,55 @@ test('keeps the custom preamble and places auto-use inputs after the document cl
 		'\\usetikzlibrary{arrows.meta}',
 		'\\pgfplotsset{compat=1.18}',
 	].join('\n');
-	const source = '\n% note\n' + documentclass + '\n' + preamble + '\n\\draw (0,0) -- (1,1);';
+	const body = '\\begin{document}\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);'
+		+ '\n\\end{tikzpicture}\n\\end{document}';
+	const source = '\n% note\n' + documentclass + '\n' + preamble + '\n' + body;
 	const result = await preprocess(source, ['shared.tex']);
 	assert.ok(
 		result.startsWith('\n% note\n' + documentclass + '\\input{/shared.tex}\n' + preamble),
 	);
-	assert.ok(result.includes('\\begin{document}\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);'));
+	assert.ok(result.endsWith(body));
 });
 
 test('applies fragment options to the missing wrapper around an axis', async () => {
 	const axis = '\\begin{axis}[title={a [label]}]\\addplot {x^2};\\end{axis}';
-	const result = await preprocess('[scale=2]\n' + axis);
+	const result = await preprocess('[scale=2]\n' + axis, ['shared.tex']);
 	assert.match(result, /^\\documentclass\[tikz,border=2mm\]\{standalone\}/);
 	assert.ok(result.includes('\\begin{document}\n\\begin{tikzpicture}[scale=2]\n' + axis));
 	assert.match(result, /\\end\{tikzpicture\}\n\\end\{document\}\n$/);
+});
+
+test('keeps macro declarations and their arguments before an explicit document', async () => {
+	const preamble = [
+		'\\newcommand*{\\labelText}[1][{default}]{#1}',
+		'\\renewcommand\\labelText[1]{#1}',
+		'\\providecommand{\\otherLabel}{Other}',
+		'\\usepackage{tikz}',
+	].join('\n');
+	const result = await preprocess(preamble + '\n\\begin{document}\\end{document}');
+	assert.ok(result.includes(preamble + '\n\\begin{document}'));
+});
+
+test('keeps an explicit input and package before an explicit document', async () => {
+	const preamble = '\\input{preamble.tex}\n\\usepackage{tikz}';
+	const result = await preprocess(preamble + '\n\\begin{document}\\end{document}');
+	assert.ok(result.includes(preamble + '\n\\begin{document}'));
+});
+
+test('leaves path options on the path', async () => {
+	const path = '\\draw[red] (0,0) -- (1,1);';
+	assert.ok((await preprocess(path)).includes('\\begin{tikzpicture}\n' + path));
+});
+
+test('does not consume leading bracketed text when the picture already exists', async () => {
+	const fragment = '[note]\n\\begin{tikzpicture}[scale=2]\\draw (0,0)--(1,1);\\end{tikzpicture}';
+	assert.ok((await preprocess(fragment)).includes('\\begin{document}\n' + fragment));
+});
+
+test('keeps a leading input in the body when no preamble command follows it', async () => {
+	const source = '\\input{drawing.tex}\n\\draw (0,0) -- (1,1);';
+	const result = await preprocess(source);
+	assert.ok(result.includes('\\begin{tikzpicture}\n' + source));
 });
 
 test('preserves an existing document, math, macro definitions, and verbatim text', async () => {

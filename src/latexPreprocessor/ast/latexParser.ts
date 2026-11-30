@@ -21,12 +21,15 @@ import {
 	Whitespace,
 } from './typs/astNodes';
 
-export const preambleMacroArguments = new Map([
+export const macroArgumentSignatures = new Map([
 	['documentclass', '[{'],
 	['usepackage', '[{'],
 	['usetikzlibrary', '{'],
 	['bibliography', '{'],
 	['pgfplotsset', '{'],
+	['newcommand', '*m[[{'],
+	['renewcommand', '*m[[{'],
+	['providecommand', '*m[[{'],
 ]);
 
 interface Frame {
@@ -194,10 +197,10 @@ export function parse(latex: string) {
 
 	// Leave incomplete constructs in the source so TeX can report them.
 	unwindTo(0);
-	return { root: new Root(attachPreambleArguments(root.content)), inputReferences };
+	return { root: new Root(attachKnownMacroArguments(root.content)), inputReferences };
 }
 
-function attachPreambleArguments(content: Node[]): Node[] {
+function attachKnownMacroArguments(content: Node[]): Node[] {
 	const result: Node[] = [];
 	for (let index = 0; index < content.length; index++) {
 		const node = content[index];
@@ -206,7 +209,7 @@ function attachPreambleArguments(content: Node[]): Node[] {
 			continue;
 		}
 		const signature =
-			preambleMacroArguments.get(node.content) ??
+			macroArgumentSignatures.get(node.content) ??
 			(node.content === 'input' || node.content === 'include' ? '{' : '');
 		if (!signature) {
 			result.push(node);
@@ -218,7 +221,16 @@ function attachPreambleArguments(content: Node[]): Node[] {
 			while (content[start]?.isWhitespaceLike()) start++;
 			const prefix = content.slice(index + 1, start).join('');
 			const argument = content[start];
-			if (mark === '{') {
+			if (mark === '*') {
+				if (argument?.isString() && argument.content === '*') {
+					args.push(new Argument('', '', [argument], undefined, undefined, prefix));
+					index = start;
+				}
+			} else if (mark === 'm' && argument?.isMacro()) {
+				// Command definitions accept both \newcommand\foo and \newcommand{\foo}.
+				args.push(new Argument('', '', [argument], undefined, undefined, prefix));
+				index = start;
+			} else if (mark === '{' || mark === 'm') {
 				if (!(argument instanceof Group) || argument.openMark !== '{') break;
 				args.push(new Argument('{', '}', argument.content, undefined, undefined, prefix));
 				index = start;

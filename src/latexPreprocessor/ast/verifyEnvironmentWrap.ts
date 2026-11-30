@@ -1,7 +1,6 @@
-import { Macro, Environment, Argument, Node, DependencyMacro } from './typs/astNodes';
+import { Macro, Environment, Argument, Node, DependencyMacro, Whitespace } from './typs/astNodes';
 import { LatexAbstractSyntaxTree } from './latexAbstractSyntaxTree';
-import { Notice } from 'obsidian';
-import { findMatchingBracket, preambleMacroArguments } from './latexParser';
+import { findMatchingBracket } from './latexParser';
 
 //TODO: make this usable
 /**
@@ -13,38 +12,25 @@ export function verifyEnvironmentWrap(ast: LatexAbstractSyntaxTree): Node[] | un
 	const content = ast.getClonedContent();
 	const envs = getEnvironments(content);
 	if (envs.some((env) => env.env === 'document')) return content;
-	const args = findEnvironmentArgs(content) || [];
 
-	//if no envs
-	// if (envs.length === 0) {
-	// 	console.log(
-	// 		'No environments found, creating document environment wrap around entire content',
-	// 		{
-	// 			content,
-	// 			envs,
-	// 			args
-	// 		}
-	// 	);
-	// 	return createDocEnvironment(content, envs, -1, args);
-	// }
-
-	const preambleEndIndex = content.findIndex((node) => {
+	const firstBodyIndex = content.findIndex((node) => {
 		if (node.isWhitespaceLike()) return false;
 
 		if (node instanceof Macro) {
-			if (preambleMacroArguments.has(node.content)) return false;
-			if (node instanceof DependencyMacro && node.autoUse) return false;
+			if (node.content === 'documentclass') {
+				return false;
+			}
+			if (node instanceof DependencyMacro) {
+				if (node.autoUse) return false;
+			}
 		}
 
 		return true; // first real content
 	});
 
-	if (preambleEndIndex === -1) {
-		return undefined;
-	}
+	if (firstBodyIndex === -1) return undefined; // No content to wrap
 
-	const doc = createDocEnvironment(content, envs, preambleEndIndex, args);
-	return doc;
+	return createDocEnvironment(content, envs, firstBodyIndex);
 }
 
 function getEnvironments(nodes: Node[]): Environment[] {
@@ -62,78 +48,36 @@ function getEnvironments(nodes: Node[]): Environment[] {
 function createDocEnvironment(
 	content: Node[],
 	envNodes: Environment[],
-	preambleEndIndex: number,
-	args: Argument[],
+	firstBodyIndex: number,
 ): Node[] {
-	const index = preambleEndIndex === -1 ? content.length : preambleEndIndex;
-	const preamble = content.slice(0, index);
-	const envContent = content.slice(index);
+	const preamble = content.slice(0, firstBodyIndex);
+	const envContent = content.slice(firstBodyIndex);
 	const sortedEnvs = getEnvironmentStructure(envNodes).filter((env) => !env.inAst);
-	let envs = new Environment('environment', 'dummy', []);
-	const diff = args.length - sortedEnvs.length;
-	if (diff > 0) {
-		new Notice('Too many arguments for environments, the last ' + diff + ' will be ignored.');
-		args.splice(-diff);
-	}
-	let current = envs;
-	while (sortedEnvs.length > 0) {
-		const env = sortedEnvs.shift();
-		if (!env) break;
-		let arg: [Argument] | undefined = undefined;
-		// Check if the environment has arguments
-		if (args && args.length === sortedEnvs.length + 1) {
-			const poppedArg = args.shift();
-			arg = poppedArg ? [poppedArg] : undefined;
-		}
+	const root = new Environment('environment', 'dummy', []);
+	let current = root;
+	for (const env of sortedEnvs) {
+		const options = env.value === 'tikzpicture' ? findEnvironmentArgs(envContent) : undefined;
+		const arg: [Argument] | undefined = options ? [options] : undefined;
 		const newEnv = new Environment('environment', env.value, [], arg);
 		current.content.push(newEnv);
 		current = newEnv;
 	}
 	current.content.push(...envContent);
-	envs = envs.content[0] as Environment;
-	const doc = [...preamble, envs];
-	return doc;
+	return [...preamble, ...root.content];
 }
 
-export function findEnvironmentArgs(content: Node[]): Argument[] | undefined {
-	const firstBracketIndex = content.findIndex(
-		(node) => node.isString?.() && node.content === '[',
-	);
+function findEnvironmentArgs(body: Node[]): Argument | undefined {
+	const first = body[0];
+	if (!first?.isString() || first.content !== '[') return undefined;
 
-	const controlIndexes = [
-		content.findIndex((node) => node instanceof DependencyMacro && node.autoUse),
-		content.findIndex((node) => node instanceof Environment),
-		firstBracketIndex,
-	].filter((i) => i !== -1);
+	const closeIndex = findMatchingBracket(body, 0);
+	if (closeIndex === -1) return undefined;
 
-	const isArgListLikely =
-		firstBracketIndex !== -1 &&
-		controlIndexes.length > 0 &&
-		firstBracketIndex === Math.min(...controlIndexes);
-
-	if (!isArgListLikely) return undefined;
-
-	const args: Argument[] = [];
-	let openIndex = firstBracketIndex;
-
-	while (openIndex !== -1) {
-		const closeIndex = findMatchingBracket(content, openIndex);
-		if (closeIndex === -1) break;
-
-		const rawNodes = content.splice(openIndex, 1 + closeIndex - openIndex);
-
-		rawNodes.shift(); // Remove "["
-		rawNodes.pop(); // Remove "]"
-		// Trim leading/trailing whitespace
-		while (rawNodes[0]?.isWhitespaceLike?.()) rawNodes.shift();
-		while (rawNodes[rawNodes.length - 1]?.isWhitespaceLike?.()) rawNodes.pop();
-		args.push(new Argument('[', ']', rawNodes));
-		openIndex = content.findIndex((node) => node.isString?.() && node.content === '[');
-		const range = content.slice(firstBracketIndex, openIndex);
-		if (openIndex !== -1 && !range.every((n) => n.isWhitespaceLike?.())) break;
-	}
-
-	return args;
+	const options = new Argument('[', ']', body.slice(1, closeIndex));
+	// The generated environment already inserts a line break after its options.
+	const bodyStart = body[closeIndex + 1] instanceof Whitespace ? closeIndex + 2 : closeIndex + 1;
+	body.splice(0, bodyStart);
+	return options;
 }
 
 function getEnvironmentStructure(envNodes: Environment[]) {
