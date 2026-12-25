@@ -59,7 +59,7 @@ export class LatexSourceProcessor {
 		const surfaceDependencyPaths = new Set(
 			inputReferences.map(({ path }) => {
 				try {
-					return resolvePathRelToVault(path, basePath, this.app);
+					return resolvePathRelToVault(path, basePath, this.app, '.tex');
 				} catch {
 					return path;
 				}

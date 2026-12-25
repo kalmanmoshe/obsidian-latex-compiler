@@ -13,8 +13,14 @@ const PATH_SEPARATORS = [...TRADITIONAL_PATH_SEPARATORS, CODE_BLOCK_NAME_SEPARAT
 const PATH_SEPARATORS_REGEX = new RegExp(PATH_SEPARATORS.join('|'), 'g');
 const CODE_BLOCK_NAME_SEPARATOR_REGEX = new RegExp(CODE_BLOCK_NAME_SEPARATOR, 'g');
 
-export function resolvePathRelToVault(path: string, currentPath: string, app: App): string {
-	const { file, remainingPath } = findRelativeFile(path, currentPath, app);
+export function resolvePathRelToVault(
+	path: string,
+	currentPath: string,
+	app: App,
+	defaultExtension = '',
+): string {
+	const requestedPath = defaultExtension && !hasExtension(path) ? path + defaultExtension : path;
+	const { file, remainingPath } = findRelativeFile(requestedPath, currentPath, app);
 	const absPath = file.path;
 	if (!remainingPath) return absPath;
 
@@ -99,7 +105,8 @@ export async function resolveDependencyContent(path: string, app: App): Promise<
 /**
  * Finds a file relative to the current file.
  *
- * The path is resolved from the folder containing `currentPath`.
+ * The path is resolved from the folder containing `currentPath`, or from the
+ * vault root when the path starts with a slash or backslash.
  * It supports `.` and `..` path segments.
  *
  * Code block / section references must be explicit using
@@ -114,13 +121,12 @@ export async function resolveDependencyContent(path: string, app: App): Promise<
  * @returns The resolved file and optional code block / section name.
  */
 function findRelativeFile(filePath: string, currentPath: string, app: App) {
-	if (currentPath.contains(CODE_BLOCK_NAME_SEPARATOR)) {
+	const isVaultRoot = /^[\\/]/.test(filePath) || currentPath === '' || currentPath === '/';
+	if (!isVaultRoot && currentPath.includes(CODE_BLOCK_NAME_SEPARATOR)) {
 		throw new Error(
 			`Current path must be a file and not contain code block separator: ${CODE_BLOCK_NAME_SEPARATOR}`,
 		);
 	}
-
-	const isVaultRoot = currentPath === '' || currentPath === '/';
 
 	const start = isVaultRoot
 		? app.vault.getRoot()
@@ -276,7 +282,7 @@ export function extractStemAndExtension(path: string) {
 	return { stem, extension };
 }
 
-export function hasExtension(path: string): boolean {
+function hasExtension(path: string): boolean {
 	const normalized = path.replaceAll('\\', '/');
 	const fileName = normalized.split('/').pop();
 

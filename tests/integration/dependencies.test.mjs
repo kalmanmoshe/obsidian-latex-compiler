@@ -33,6 +33,8 @@ test('resolves dependencies relative to the requesting note', () => {
 		['::local', 'notes/chapter/note.md::local.tex'],
 		['../shared.md::macros', 'notes/shared.md::macros.tex'],
 		['../shared::macros', 'notes/shared.md::macros.tex'],
+		['/notes/shared/macros.tex', 'notes/shared/macros.tex'],
+		['\\notes\\shared.md::macros', 'notes/shared.md::macros.tex'],
 	]) {
 		assert.equal(resolvePathRelToVault(requested, 'notes/chapter/note.md', app), expected);
 	}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadModule } from '../support/load-module.mjs';
 import { TFile, TFolder } from '../support/obsidian.mjs';
+import { createVault } from '../support/vault.mjs';
 
 const { LatexSourceProcessor } = await loadModule('src/latexPreprocessor/latexSourceProcessor.ts');
 const { CompilePipeline } = await loadModule('src/settings/settings.ts');
@@ -175,6 +176,37 @@ test('a nested explicit input suppresses the matching automatic preamble input',
 test('preprocessing an already processed fragment does not add more wrappers', async () => {
 	const once = await preprocess('\\draw (0,0) -- (1,1);');
 	assert.equal(await preprocess(once), once);
+});
+
+test('vault-root input aliases suppress the matching automatic preamble input', async () => {
+	const sourcePath = 'notes/chapter/note.md';
+	const preamblePath = 'shared/latexPreamble.tex';
+	const { app } = createVault({
+		[sourcePath]: '',
+		[preamblePath]: '',
+		'notes/chapter/shared/latexPreamble.tex': '',
+		'shared/other.tex': '',
+	});
+	const processor = new LatexSourceProcessor(
+		{ getAutoUseFilePaths: () => [preamblePath, 'shared/other.tex'] },
+		app,
+	);
+
+	for (const [path, autoUseInputs] of [
+		['/shared/latexPreamble.tex', ['/shared/other.tex']],
+		['\\shared\\latexPreamble.tex', ['/shared/other.tex']],
+		['/shared/latexPreamble', ['/shared/other.tex']],
+		['shared/latexPreamble.tex', ['/shared/latexPreamble.tex', '/shared/other.tex']],
+	]) {
+		const input = '\\input{' + path + '}';
+		const { content } = await processor.parseFile(input, sourcePath, CompilePipeline.Process);
+		assert.ok(content.includes(input));
+		assert.deepEqual(
+			parse(content).inputReferences.map((reference) => reference.path),
+			[...autoUseInputs, path],
+			path,
+		);
+	}
 });
 
 test('ignores dependency commands inside comments and verbatim text', () => {

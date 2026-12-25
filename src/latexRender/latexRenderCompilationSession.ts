@@ -2,7 +2,7 @@ import { createDependency, LatexDependency } from "src/latexRender/latexDependen
 import { EngineCommands, LatexCompilationSession, WorkerMessage } from "./compiler/base/compilerBase/engine";
 import { LatexRenderer } from "./latexRenderer";
 import { isTexSourceExtension } from "src/latexPreprocessor/ast/latexAbstractSyntaxTree";
-import { resolvePathRelToVault, extractStemAndExtension, resolveDependencyContent, hasExtension } from "./resolvers/paths";
+import { resolvePathRelToVault, extractStemAndExtension, resolveDependencyContent } from "./resolvers/paths";
 import { hashContent } from "./cache/compilerCache";
 import { UserFacingPluginError } from "./errors/pluginErrors";
 import { formatToExtension } from "./resolvers/extensions";
@@ -135,30 +135,17 @@ export class LatexRenderCompilationSession implements LatexCompilationSession {
             return undefined;
         }
 
-        let vaultRequestingPath = this.virtualToSource.get(requestingPath);
+        const vaultRequestingPath = this.virtualToSource.get(requestingPath);
         
         if (!vaultRequestingPath) {
             return undefined;
         }
 
         try {
-
-            let requestedPath = request.requestedPath.replaceAll('\\', '/');
-            let basePath = vaultRequestingPath;
-
-            if (requestedPath.startsWith('/')) {
-                // "/" means vault root.
-                requestedPath = requestedPath.slice(1);
-                basePath = '';
-            }
-
-            if (!hasExtension(requestedPath)) {
-                requestedPath += formatToExtension(request.format);
-            }
-
             const dep = await this.resolveDependency(
-                requestedPath,
-                basePath,
+                request.requestedPath,
+                vaultRequestingPath,
+                formatToExtension(request.format),
             );
 
             const encoder = new TextEncoder();
@@ -186,8 +173,8 @@ export class LatexRenderCompilationSession implements LatexCompilationSession {
         }
     }
 
-    async resolveDependency(filePath: string, basePath: string): Promise<LatexDependency> {
-        const resolvedPath = resolvePathRelToVault(filePath, basePath, this.renderer.plugin.app);
+    async resolveDependency(filePath: string, basePath: string, defaultExtension = ''): Promise<LatexDependency> {
+        const resolvedPath = resolvePathRelToVault(filePath, basePath, this.renderer.plugin.app, defaultExtension);
         const { extension } = extractStemAndExtension(resolvedPath);
 
         const { content, compilePipeline } = await resolveDependencyContent(resolvedPath, this.renderer.plugin.app);
