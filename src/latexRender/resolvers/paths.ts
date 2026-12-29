@@ -74,31 +74,51 @@ export async function resolveDependencyContent(path: string, app: App): Promise<
 		compilePipeline: CompilePipeline.Plain
 	};
 
-	const codeBlockStem = extractStemAndExtension(parts.shift()!).stem;
+	return await resolveDependencyContentFromCodeBlock(file, parts.shift()!, app);
+}
 
+async function resolveDependencyContentFromCodeBlock(
+	file: TFile,
+	codeBlockName: string,
+	app: App,
+): Promise<{ content: string; compilePipeline: CompilePipeline }> {
 	const codeBlocks = await getLatexTaskSectionInfosFromFile(file, app);
-	const potentialTargets = codeBlocks.filter(
-		(block) => extractCodeBlockName(block.codeBlock) === codeBlockStem,
-	);
-	const target = potentialTargets.shift();
+	const namedBlocks = codeBlocks.map((block) => ({
+		block,
+		name: extractCodeBlockName(block.codeBlock),
+	}));
+
+	let matchedName = codeBlockName;
+	let matches = namedBlocks.filter(({ name }) => name === matchedName);
+
+	if (matches.length === 0) {
+		const { stem, extension } = extractPotentialStemAndExtension(codeBlockName);
+		if (extension && stem) {
+			matchedName = stem;
+			matches = namedBlocks.filter(({ name }) => name === matchedName);
+		}
+	}
+
+	const [target] = matches;
 	if (!target) {
 		throw new UserFacingPluginError(
 			'LaTeX code block not found',
-			`Could not find a LaTeX code block named "${codeBlockStem}" in "${file.path}".`,
+			`Could not find a LaTeX code block named "${codeBlockName}" in "${file.path}".`,
 		);
 	}
-	if (potentialTargets.length > 0) {
+
+	if (matches.length > 1) {
 		throw new UserFacingPluginError(
 			'Duplicate LaTeX code block name',
-			`More than one LaTeX code block named "${codeBlockStem}" was found in "${file.path}". Code block names used as dependencies must be unique.`,
+			`More than one LaTeX code block named "${matchedName}" was found in "${file.path}". Code block names used as dependencies must be unique.`,
 			undefined,
-			true
+			true,
 		);
 	}
 
 	return {
-		content: codeBlockToContent(target.codeBlock),
-		compilePipeline: getLatexCodeBlockDefinition(target.language).compilePipeline,
+		content: codeBlockToContent(target.block.codeBlock),
+		compilePipeline: getLatexCodeBlockDefinition(target.block.language).compilePipeline,
 	};
 }
 
@@ -259,6 +279,15 @@ function resolveStartingFolder(
 }
 
 export function extractStemAndExtension(path: string) {
+	const { stem, extension } = extractPotentialStemAndExtension(path);
+	if (!extension) {
+		throw new Error(`Invalid path format. Expected a file name with extension: ${path}`);
+	}
+
+	return { stem, extension };
+}
+
+function extractPotentialStemAndExtension(path: string): { stem: string; extension: string | null } {
 	if (path.split(CODE_BLOCK_NAME_SEPARATOR).length > 2) {
 		throw new Error(
 			"Invalid path format. Use '" +
@@ -272,11 +301,11 @@ export function extractStemAndExtension(path: string) {
 		?.split(PATH_SEPARATORS_REGEX)
 		.pop()
 		?.split('.');
-	if (!parts || parts.length < 2) {
-		throw new Error(`Invalid path format. Expected a file name with extension: ${path}`);
+	if (!parts || parts.length < 1) {
+		return { stem: path, extension: null };
 	}
 
-	const extension = parts.pop()!;
+	const extension = parts.length > 1 ? parts.pop()! : null;
 	const stem = parts.join('.');
 
 	return { stem, extension };
