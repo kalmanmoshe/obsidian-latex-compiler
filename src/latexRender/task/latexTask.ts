@@ -2,61 +2,40 @@ import LatexCompilerPlugin from 'src/main';
 import {
 	App,
 	MarkdownPostProcessorContext,
-	MarkdownSectionInformation,
-	MarkdownView,
-	TFile,
 } from 'obsidian';
 import { codeBlockToContent, extractCodeBlockMetadata, extractCodeBlockName } from '../resolvers/latexSourceFromFile';
-import { findMatchingCodeBlockSections } from '../resolvers/findSection';
-import { TaskSectionInformation } from '../resolvers/taskSectionInformation';
-import { sectionToTaskSectionInfo, taskSectionInfoToContent } from '../resolvers/sectionUtils';
+import {
+	findTaskSectionsByContent,
+	matchesTaskSection,
+	parseLatexSections,
+	TaskSectionInformation,
+} from '../resolvers/taskSectionInformation';
 import { hashLatexContent } from '../cache/compilerCache';
 import { CompilePipeline, ResultFileFormat, SOURCE_REVERIFICATION_TIME_MS } from 'src/settings/settings';
 import { LatexRenderChild } from './latexRenderChild';
 import { getLatexCodeBlockDefinition, LatexCodeBlockDefinition, LatexCodeBlockLanguage } from '../codeBlockTypes';
 import { getCacheId } from '../cache/resultFileCache';
 
-/**
- * sets the section information for the task.
- * Attempts to locate the Markdown section that corresponds to a rendered code block,
- * even when section info is unavailable (e.g., virtual rendering or nested codeBlock environments).
- * @param ctx
- * @returns
- */
-async function mdSecInfosFromMdPostProcessorCtx(
+async function taskSectionsFromContext(
 	ctx: MarkdownPostProcessorContext,
 	el: HTMLElement,
 	content: string,
-	app: App
+	language: LatexCodeBlockLanguage,
+	app: App,
 ) {
 	const sectionFromContext = ctx.getSectionInfo(el);
 	if (sectionFromContext) {
-		return [sectionFromContext];
+		const { text, lineStart, lineEnd } = sectionFromContext;
+		const match = parseLatexSections(text, lineStart, lineEnd + 1)
+			.find((section) => matchesTaskSection(section, content, language));
+		if (match) return [match];
 	}
 
-	let sectionInfos = await findMatchingCodeBlockSections(ctx.sourcePath, content, app);
-
-	if (!sectionInfos || sectionInfos.length === 0) {
-		throw new Error(
-			'No section information found for the task. This might be due to virtual rendering or nested codeBlock environments.',
-		);
+	const sections = await findTaskSectionsByContent(ctx.sourcePath, content, language, app);
+	if (sections.length === 0) {
+		throw new Error('No section information found for the task.');
 	}
-	return sectionInfos;
-}
-
-export function getEditorTextForPath(path: string, app: App): string | undefined {
-	const leaves = app.workspace.getLeavesOfType('markdown');
-
-	for (const leaf of leaves) {
-		const view = leaf.view;
-		if (!(view instanceof MarkdownView)) continue;
-
-		if (view.file?.path === path) {
-			return view.editor.getValue();
-		}
-	}
-
-	return undefined;
+	return sections;
 }
 
 // Lower numbers run first: 0 for export, 1 for regular rendering
@@ -125,48 +104,15 @@ export class LatexTask {
 	 * Returns true if the source is still present or could be re-resolved, false otherwise.
 	 */
 	async verifySource(): Promise<boolean> {
-		const returnVerify = (value: boolean) => {
-			this.lastSectionInfoVerificationTime = Date.now();
-			return value;
-		};
+		const matches = await findTaskSectionsByContent(
+			this.sourcePath, this.content, this.codeBlockLanguage, this.plugin.app,
+		);
 		this.lastSectionInfoVerificationTime = Date.now();
-		const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
-		if (!file || !(file instanceof TFile)) return returnVerify(false);
+		if (matches.length === 0) return false;
 
-		// First pass: use cached text (fast)
-		const fileText = await this.plugin.app.vault.cachedRead(file);
-		const lines = fileText.split('\n');
-		const verifiedSectionInfos: TaskSectionInformation[] = [];
-
-		for (const sectionInfo of this.sectionInfos) {
-			if (sectionInfo.lineEnd < lines.length) {
-				const sectionContent = taskSectionInfoToContent(lines, sectionInfo);
-				if (sectionContent === this.content) {
-					verifiedSectionInfos.push(sectionInfo);
-				}
-			}
-		}
-
-		if (verifiedSectionInfos.length === this.sectionInfos.length) {
-			return returnVerify(true);
-		}
-
-		return returnVerify(await this.rebuildTaskFromContent());
-	}
-
-	/**
-	 * Rebuilds the task from the content.
-	 * @returns {boolean} - Returns true if the task was successfully rebuilt, false otherwise.
-	 */
-	async rebuildTaskFromContent(): Promise<boolean> {
-		const verifiedSectionInfos: TaskSectionInformation[] = [];
-
-		const sectionInfos = await findMatchingCodeBlockSections(this.sourcePath, this.content, this.plugin.app);
-
-		if (!sectionInfos || sectionInfos.length === 0) return false;
-
-		verifiedSectionInfos.push(...sectionInfos.map((sec) => sectionToTaskSectionInfo(sec)));
-		this.setSectionInfos(verifiedSectionInfos);
+		const currentStarts = new Set(this.sectionInfos.map((section) => section.lineStart));
+		const currentMatches = matches.filter((section) => currentStarts.has(section.lineStart));
+		this.setSectionInfos(currentMatches.length === this.sectionInfos.length ? currentMatches : matches);
 		return true;
 	}
 
@@ -190,8 +136,8 @@ export class LatexTask {
 		}
 		const content = contents[0];
 		const metadatas = sectionInfos.map((sec) => extractCodeBlockMetadata(sec.codeBlock));
-		const language = metadatas[0].language ?? '';
-		if (!metadatas.every((meta) => meta.language === language)) {
+		const language = metadatas[0].language?.toLowerCase() ?? '';
+		if (!metadatas.every((meta) => meta.language?.toLowerCase() === language)) {
 			throw new Error(
 				'All section metadata languages must be the same for creating a task from multiple sections.',
 			);
@@ -230,8 +176,7 @@ export class LatexTask {
 		ctx: MarkdownPostProcessorContext,
 	) {
 		try {
-			const mdSectionInfos = await mdSecInfosFromMdPostProcessorCtx(ctx, el, content, plugin.app);
-			const infos = mdSectionInfos.map((sec) => sectionToTaskSectionInfo(sec));
+			const infos = await taskSectionsFromContext(ctx, el, content, codeBlockLanguage, plugin.app);
 			const rendererChild = new LatexRenderChild(el, plugin, ctx.sourcePath);
 			ctx.addChild(rendererChild);
 			const task = new LatexTask(plugin, codeBlockLanguage, definition, content, el, rendererChild, ctx.sourcePath, infos);
@@ -250,15 +195,8 @@ export class LatexTask {
 	 * sets the section information for the task as well as dependent properties.
 	 * @param infos
 	 */
-	protected setSectionInfos(infos: (TaskSectionInformation | MarkdownSectionInformation)[]) {
-		for (const info of infos) {
-			const taskInfo = 'text' in info ? sectionToTaskSectionInfo(info) : info;
-			this.sectionInfos ??= [];
-			this.sectionInfos.push(taskInfo);
-		}
-
-		this.sectionInfos.sort((a, b) => a.lineStart - b.lineStart);
-
+	protected setSectionInfos(infos: TaskSectionInformation[]) {
+		this.sectionInfos = [...infos].sort((a, b) => a.lineStart - b.lineStart);
 		const numberKey = this.sectionInfos.map((sec) => sec.lineStart).join('|');
 		this.blockId = this.sourcePath.replace(/ /g, '_') + '||' + numberKey;
 

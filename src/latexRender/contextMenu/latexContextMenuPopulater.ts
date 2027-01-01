@@ -359,17 +359,22 @@ export class LatexContextMenuPopulater {
 	}
 
 	private async showLogs() {
-		void this.assignLatexContent();
-		let logInfo = this.plugin.latexRenderer.cache.getLog(this.stem);
-		if (!logInfo) {
-			await this.assignLatexContent();
-			logInfo = await this.plugin.latexRenderer.cache.forceGetLog(this.stem, {
-				source: this.content,
-				sourcePath: this.sourcePath,
-			});
+		try {
+			let logInfo = this.plugin.latexRenderer.cache.getLog(this.stem);
+			if (!logInfo) {
+				await this.assignLatexContent();
+				logInfo = await this.plugin.latexRenderer.cache.forceGetLog(this.stem, {
+					source: this.content,
+					sourcePath: this.sourcePath,
+					language: this.codeBlockLanguage,
+				});
+			}
+			const modal = new LogDisplayModal(logInfo, this.plugin.app);
+			modal.open();
+		} catch (err) {
+			new Notice('Failed to open compilation logs. See console for details.');
+			console.error('Failed to open compilation logs:', err);
 		}
-		const modal = new LogDisplayModal(logInfo, this.plugin.app);
-		modal.open();
 	}
 
 	assignLatexContent(): Promise<boolean> {

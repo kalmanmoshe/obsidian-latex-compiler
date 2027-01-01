@@ -2,9 +2,8 @@ import LatexCompilerPlugin from 'src/main';
 import { ProcessedLog } from '../logs/latexLogParser';
 import parseLatexLog from '../logs/humanReadableLogs';
 import { Notice } from 'obsidian';
-import { findMatchingCodeBlockSections } from '../resolvers/findSection';
+import { findTaskSectionsByContent } from '../resolvers/taskSectionInformation';
 import { LatexTask } from '../task/latexTask';
-import { sectionToTaskSectionInfo } from '../resolvers/sectionUtils';
 import { UserFacingPluginError } from '../errors/pluginErrors';
 import { LatexRenderCompilationSession } from '../latexRenderCompilationSession';
 
@@ -51,7 +50,7 @@ export default class LogCache {
 	 */
 	async forceGetLog(
 		logCacheKey: string,
-		config: { source: string; sourcePath: string },
+		config: { source: string; sourcePath: string; language: string },
 	): Promise<CachedLogInfo | undefined> {
 		if (this.hasLog(logCacheKey)) return this.cache.get(logCacheKey);
 
@@ -60,17 +59,14 @@ export default class LogCache {
 			'Re-rendering the SVG to generate logs. This may take a moment...',
 		);
 
-		const sectionsFromMatching = await findMatchingCodeBlockSections(
-			config.sourcePath, 
-			config.source, 
-			this.plugin.app
+		const sectionInfos = await findTaskSectionsByContent(
+			config.sourcePath,
+			config.source,
+			config.language,
+			this.plugin.app,
 		);
-
-		if (!sectionsFromMatching)
+		if (sectionInfos.length === 0)
 			throw new Error('No section found for this source');
-		const sectionInfos = sectionsFromMatching.map((secFromMatch) =>
-			sectionToTaskSectionInfo(secFromMatch),
-		);
 		const task = LatexTask.fromSectionInfos(
 			this.plugin,
 			config.sourcePath,

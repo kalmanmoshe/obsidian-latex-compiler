@@ -85,7 +85,7 @@ export default class CompilerCache {
 
 	async forceGetLog(
 		logCacheKey: string,
-		config: { source: string; sourcePath: string },
+		config: { source: string; sourcePath: string; language: string },
 	) {
 		const log =
 			this.getLog(logCacheKey) ||

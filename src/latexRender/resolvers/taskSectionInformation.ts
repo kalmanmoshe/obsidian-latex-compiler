@@ -1,8 +1,9 @@
-import { App, SectionCache, TFile } from 'obsidian';
-import { getFileSectionsFromPath } from './sectionCache';
+import { App, MarkdownView, TFile } from 'obsidian';
 import { hashLatexContent } from '../cache/compilerCache';
-import { latexCodeBlockLanguageRegex } from '../codeBlockTypes';
-import { codeBlockToContent } from './latexSourceFromFile';
+import { codeBlockDelimiterRegex } from '../codeBlockTypes';
+import { codeBlockToContent, extractCodeBlockLanguage } from './latexSourceFromFile';
+
+const quoteMarker = /^ {0,3}>[ \t]?/;
 export interface TaskSectionInformation {
 	/**
 	 * The line start of the source in the file. (zero-based index)
@@ -27,42 +28,98 @@ export interface TaskSectionInformation {
  * @returns
  */
 export async function getLatexTaskSectionInfosFromFile(file: TFile, app: App) {
-	const { fileText, sections } = await getFileSectionsFromPath(file.path, app);
-	if (!sections) return [];
-	return getLatexTaskSectionInfosFromString(fileText, sections);
+	for (const { view } of app.workspace.getLeavesOfType('markdown')) {
+		if (view instanceof MarkdownView && view.file?.path === file.path) {
+			return parseLatexSections(view.editor.getValue());
+		}
+	}
+	return parseLatexSections(await app.vault.read(file));
 }
 
-/**
- * Converts code sections into LaTeX code block objects containing start line, end line, and the full code block text.
- * including both the opening and closing code block delimiters (i.e., the ``` lines).
- *
- * @param string - The full text of the file.
- * @param sections - An array of SectionCache items representing code block positions.
- * @returns An array of TaskSectionInformation one for each LaTeX/TikZ code block.
- */
-function getLatexTaskSectionInfosFromString(
-	string: string,
-	sections: SectionCache[],
+export function parseLatexSections(
+	text: string,
+	start = 0,
+	end?: number,
 ): TaskSectionInformation[] {
-	const lines = string.split('\n');
-	// Filter sections that are code blocks with latex or tikz language hints.
-	sections = sections.filter((section: SectionCache) => section.type === 'code');
-	let codeBlocks: TaskSectionInformation[] = [];
-	for (const section of sections) {
-		const codeBlock = lines
-			.slice(section.position.start.line, section.position.end.line + 1)
-			.join('\n');
-		const language = codeBlock.split('\n')[0].match(latexCodeBlockLanguageRegex)?.[1];
-		if (!language) continue;
-		codeBlocks.push({
-			lineStart: section.position.start.line,
-			lineEnd: section.position.end.line,
-			codeBlock: codeBlock,
-			language: language,
-		});
+	const lines = text.split(/\r\n|\n|\r/);
+	if (lines.at(-1) === '') lines.pop();
+	const sections: TaskSectionInformation[] = [];
+	collectLatexSections(lines, start, Math.min(end ?? lines.length, lines.length), sections);
+	return sections;
+}
+
+function collectLatexSections(
+	lines: string[],
+	start: number,
+	end: number,
+	sections: TaskSectionInformation[],
+) {
+	for (let index = start; index < end;) {
+		let opening = lines[index];
+		let quoteDepth = 0;
+		let marker: RegExpMatchArray | null;
+		while ((marker = opening.match(quoteMarker))) {
+			opening = opening.slice(marker[0].length);
+			quoteDepth++;
+		}
+		const fence = opening.match(codeBlockDelimiterRegex)?.[0].trimStart();
+		if (!fence) {
+			index++;
+			continue;
+		}
+
+		const indent = opening.length - opening.trimStart().length;
+		const closingFence = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+		const body = [opening];
+		let next = index + 1;
+		for (; next < end; next++) {
+			const line = stripQuoteMarkers(lines[next], quoteDepth);
+			if (line === undefined || closingFence.test(line)) break;
+			const leadingSpaces = line.length - line.replace(/^ +/, '').length;
+			body.push(line.slice(Math.min(indent, leadingSpaces)));
+		}
+		const closing = next < end ? stripQuoteMarkers(lines[next], quoteDepth) : undefined;
+		const hasClosingFence = closing !== undefined && closingFence.test(closing);
+		const language = extractCodeBlockLanguage(opening);
+		if (language) {
+			body.push(hasClosingFence ? closing : fence);
+			sections.push({
+				lineStart: index,
+				lineEnd: hasClosingFence ? next : next - 1,
+				codeBlock: body.join('\n'),
+				language,
+			});
+		}
+		// Longer Markdown fences can contain LaTeX blocks used by embeds.
+		collectLatexSections(lines, index + 1, next, sections);
+		index = hasClosingFence ? next + 1 : next;
 	}
-	codeBlocks = codeBlocks.sort((a, b) => a.lineStart - b.lineStart);
-	return codeBlocks;
+}
+
+function stripQuoteMarkers(line: string, depth: number): string | undefined {
+	for (let index = 0; index < depth; index++) {
+		const marker = line.match(quoteMarker);
+		if (!marker) return undefined;
+		line = line.slice(marker[0].length);
+	}
+	return line;
+}
+
+export async function findTaskSectionsByContent(
+	path: string,
+	content: string,
+	language: string,
+	app: App,
+): Promise<TaskSectionInformation[]> {
+	const file = app.vault.getAbstractFileByPath(path);
+	if (!(file instanceof TFile)) return [];
+	const sections = await getLatexTaskSectionInfosFromFile(file, app);
+	return sections.filter((section) => matchesTaskSection(section, content, language));
+}
+
+export function matchesTaskSection(section: TaskSectionInformation, content: string, language: string) {
+	return section.language.toLowerCase() === language.toLowerCase()
+		&& codeBlockToContent(section.codeBlock) === content;
 }
 
 export async function findTaskSectionInfoFromHashInFile(
@@ -74,7 +131,7 @@ export async function findTaskSectionInfoFromHashInFile(
 	const blockSections = await getLatexTaskSectionInfosFromFile(file, app);
 	const matchedSections = blockSections.filter(
 		(section) => hashLatexContent(codeBlockToContent(section.codeBlock)) === hash 
-		&& section.language === language,
+		&& section.language.toLowerCase() === language.toLowerCase(),
 	);
 	if (matchedSections.length === 0) {
 		return undefined;
